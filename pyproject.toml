@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "photoalign"
+version = "0.1.0"
+description = "Aligne et recadre automatiquement des photos avant/après pour qu'elles se superposent parfaitement"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+dependencies = [
+    "numpy>=1.23",
+    "opencv-python-headless>=4.8",
+    "pillow>=10",
+]
+
+[project.optional-dependencies]
+lightglue = ["torch>=2.0", "kornia>=0.7.3"]
+heic = ["pillow-heif>=0.13"]
+dev = ["pytest>=7"]
+
+[project.scripts]
+photoalign = "photoalign.cli:main"
+
+[tool.setuptools]
+packages = ["photoalign"]
