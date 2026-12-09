@@ -95,3 +95,12 @@ def test_pipeline_end_to_end(tmp_path):
     ncc = cv2.matchTemplate(ga[:200, :300], gb[:200, :300], cv2.TM_CCOEFF_NORMED)[0, 0]
     assert ncc > 0.9
     assert (tmp_path / "out" / "salon_apres_overlay.jpg").exists()
+
+
+@pytest.mark.parametrize("model", ["similarity", "affine", "translation"])
+def test_simple_models(model):
+    H = np.array([[1, 0, 35], [0, 1, -22], [0, 0, 1]], float)
+    ref = scene()
+    res = estimate_transform(ref, make_after(ref, H), model=model, matcher="sift")
+    assert res.model == model
+    assert corner_shift(res.H, H, ref.shape) < 1.5

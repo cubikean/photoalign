@@ -159,19 +159,35 @@ def match_lightglue(ref_gray: np.ndarray, mov_gray: np.ndarray,
 
 # ------------------------------------------------------------ estimation robuste
 
+def _robust_methods() -> list[int]:
+    """MAGSAC++ si dispo (OpenCV >= 4.5), sinon RANSAC classique."""
+    return [m for m in (getattr(cv2, "USAC_MAGSAC", None), cv2.RANSAC) if m is not None]
+
+
 def _estimate(pts_ref, pts_mov, model: str, thresh: float):
     if model == "homography":
         if len(pts_ref) < 4:
             return None, None
-        H, mask = cv2.findHomography(pts_mov, pts_ref, cv2.USAC_MAGSAC, thresh,
-                                     maxIters=20000, confidence=0.9999)
-        return H, mask
+        for method in _robust_methods():
+            try:
+                return cv2.findHomography(pts_mov, pts_ref, method, thresh,
+                                          maxIters=20000, confidence=0.9999)
+            except cv2.error:
+                continue
+        return None, None
     if model in ("affine", "similarity"):
         if len(pts_ref) < 3:
             return None, None
         fn = cv2.estimateAffine2D if model == "affine" else cv2.estimateAffinePartial2D
-        A, mask = fn(pts_mov, pts_ref, method=cv2.USAC_MAGSAC, ransacReprojThreshold=thresh,
-                     maxIters=20000, confidence=0.9999, refineIters=20)
+        A = mask = None
+        for method in _robust_methods():
+            # OpenCV 4.x n'accepte pas MAGSAC dans estimateAffinePartial2D -> repli RANSAC
+            try:
+                A, mask = fn(pts_mov, pts_ref, method=method, ransacReprojThreshold=thresh,
+                             maxIters=20000, confidence=0.9999, refineIters=20)
+                break
+            except cv2.error:
+                continue
         return (None, None) if A is None else (np.vstack([A, [0, 0, 1]]), mask)
     if model == "translation":
         if len(pts_ref) < 1:
