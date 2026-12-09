@@ -18,6 +18,8 @@ dependencies = [
 [project.optional-dependencies]
 lightglue = ["torch>=2.0", "kornia>=0.7.3"]
 heic = ["pillow-heif>=0.13"]
+manual = ["matplotlib>=3.6"]
+all = ["torch>=2.0", "kornia>=0.7.3", "pillow-heif>=0.13", "matplotlib>=3.6"]
 dev = ["pytest>=7"]
 
 [project.scripts]

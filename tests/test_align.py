@@ -104,3 +104,32 @@ def test_simple_models(model):
     res = estimate_transform(ref, make_after(ref, H), model=model, matcher="sift")
     assert res.model == model
     assert corner_shift(res.H, H, ref.shape) < 1.5
+
+
+def test_auto_never_returns_identity_on_zoom():
+    """Régression : avec peu de points, auto retombait sur une translation (sortie ~ entrée)."""
+    ref = scene(seed=3)
+    H = np.array([[1.6, 0.02, -350], [-0.01, 1.6, -260], [2e-5, 0, 1]], float)
+    res = estimate_transform(ref, make_after(ref, H, change=False), matcher="sift")
+    assert res.model in ("homography", "similarity")
+    assert corner_shift(res.H, H, ref.shape) < 3
+
+
+def test_unalignable_raises():
+    rng = np.random.default_rng(5)  # deux textures sans rapport
+    a, b = (cv2.GaussianBlur((rng.random((600, 800, 3)) * 255).astype(np.uint8), (0, 0), 3) for _ in range(2))
+    with pytest.raises(RuntimeError, match="Alignement impossible"):
+        estimate_transform(a, b, matcher="sift")
+
+
+def test_manual_points_refined():
+    from photoalign.manual import transform_from_points
+    ref = scene(seed=4)
+    H = np.array([[1.2, 0.03, -100], [-0.02, 1.18, -60], [1e-5, 2e-5, 1]], float)
+    mov = make_after(ref, H)
+    pm = np.float32([[150, 120], [1000, 140], [980, 780], [170, 760]])
+    pr = cv2.perspectiveTransform(pm.reshape(-1, 1, 2), H).reshape(-1, 2)
+    pr += np.random.default_rng(0).normal(0, 4, pr.shape).astype(np.float32)  # clics imprécis
+    res = transform_from_points(ref, mov, pr, pm)
+    assert "affiné" in res.model
+    assert corner_shift(res.H, H, ref.shape) < 1.5

@@ -60,6 +60,18 @@ def parse_aspect(value: str | None, ref_shape) -> float | None:
     return float(m.group(1)) / float(m.group(2))
 
 
+def describe(H: np.ndarray, shape) -> str:
+    """Résumé lisible de la correction appliquée à l'image."""
+    h, w = shape[:2]
+    c = cv2.perspectiveTransform(np.float32([[[w / 2, h / 2]]]), H)[0, 0]
+    A = H[:2, :2] / H[2, 2]
+    scale = float(np.sqrt(abs(np.linalg.det(A))))
+    rot = float(np.degrees(np.arctan2(A[1, 0] - A[0, 1], A[0, 0] + A[1, 1])))
+    persp = float(np.hypot(H[2, 0], H[2, 1]) * max(h, w))
+    return (f"correction : zoom ×{scale:.3f}, rotation {rot:+.2f}°, décalage "
+            f"({c[0] - w / 2:+.0f}, {c[1] - h / 2:+.0f}) px, perspective {persp:.3f}")
+
+
 @dataclass
 class Options:
     model: str = "auto"
@@ -72,6 +84,8 @@ class Options:
     overlay: bool = False
     quality: int = 95
     suffix: str = "_aligned"
+    manual: bool = False       # calage par points cliqués
+    points: Path | None = None  # fichier JSON de points (sans fenêtre)
 
 
 def align_set(paths: list[Path], out_dir: Path, opt: Options, log=print) -> list[Path]:
@@ -83,11 +97,22 @@ def align_set(paths: list[Path], out_dir: Path, opt: Options, log=print) -> list
 
     for p in paths[1:]:
         mov = load_image(p)
-        res: AlignResult = estimate_transform(ref, mov, model=opt.model, matcher=opt.matcher,
-                                              max_side=opt.max_side, ecc=opt.ecc)
+        if opt.manual or opt.points:
+            from .manual import load_points, pick_points, save_points, transform_from_points
+            if opt.points:
+                pr, pm = load_points(opt.points)
+            else:
+                pr, pm = pick_points(ref, mov, f"{paths[0].name}  ←  {p.name}")
+                out_dir.mkdir(parents=True, exist_ok=True)
+                save_points(out_dir / f"{p.stem}_points.json", pr, pm)
+            res = transform_from_points(ref, mov, pr, pm, max_side=opt.max_side)
+        else:
+            res: AlignResult = estimate_transform(ref, mov, model=opt.model, matcher=opt.matcher,
+                                                  max_side=opt.max_side, ecc=opt.ecc)
         log(f"  {p.name}: modèle={res.model}, points={res.n_inliers}/{res.n_matches} "
             f"({res.inlier_ratio:.0%}), erreur={res.rms_error:.2f}px"
             f"{', affiné ECC' if res.refined else ''}")
+        log(f"    {describe(res.H, mov.shape)}")
         for wmsg in res.warnings:
             log(f"    ! {wmsg}")
         img = cv2.warpPerspective(mov, res.H, (w, h), flags=cv2.INTER_LANCZOS4,

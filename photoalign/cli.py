@@ -26,6 +26,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help="auto = LightGlue si installé, sinon SIFT")
     p.add_argument("--ecc", action="store_true",
                    help="raffinement dense ECC (utile sur scènes peu texturées et peu modifiées)")
+    p.add_argument("--manual", action="store_true",
+                   help="calage à la main : tu cliques 4+ points communs, l'outil affine autour")
+    p.add_argument("--points", type=Path, metavar="JSON",
+                   help="réutilise des points de calage enregistrés par --manual")
     p.add_argument("--no-crop", action="store_true", help="garde le cadre de la référence (bords noirs possibles)")
     p.add_argument("--aspect", default="free",
                    help="ratio du recadrage : free (max de surface), original, 16:9, 4:3, 1:1…")
@@ -44,7 +48,7 @@ def main(argv: list[str] | None = None) -> int:
     opt = Options(model=args.model, matcher=args.matcher, ecc=args.ecc,
                   crop=not args.no_crop, aspect=args.aspect, margin=args.margin,
                   max_side=args.max_side, overlay=args.overlay, quality=args.quality,
-                  suffix=args.suffix)
+                  suffix=args.suffix, manual=args.manual, points=args.points)
 
     if args.matcher == "lightglue" and not lightglue_available():
         print("LightGlue demande torch + kornia :  pip install 'photoalign[lightglue]'", file=sys.stderr)

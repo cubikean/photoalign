@@ -265,57 +265,105 @@ def refine_ecc(ref_gray: np.ndarray, mov_gray: np.ndarray, H: np.ndarray, model:
 
 # -------------------------------------------------------------------- API
 
+def _collect_matches(ref_g, mov_g, matcher: str, max_side: int, warnings: list[str],
+                     loose: bool = False) -> tuple[np.ndarray, np.ndarray]:
+    """Correspondances en coordonnées pleine résolution. Plusieurs sources sont
+    cumulées : MAGSAC++ trie ensuite le vrai du faux."""
+    refs, movs = [], []
+
+    def add(fn, side, **kw):
+        r, sr = resize_max(ref_g, side)
+        m, sm = resize_max(mov_g, side)
+        a, b = fn(r, m, **kw)
+        if len(a):
+            refs.append(a / sr)
+            movs.append(b / sm)
+
+    use_lg = matcher == "lightglue" or (matcher == "auto" and lightglue_available())
+    if use_lg:
+        try:
+            # LightGlue est entraîné ~1024 px ; plus grand = lent sur CPU sans gain net.
+            add(match_lightglue, min(max_side, 1280))
+        except Exception as e:  # poids non téléchargeables, etc.
+            warnings.append(f"LightGlue indisponible ({e.__class__.__name__}: {e})")
+    if matcher != "lightglue" or not refs:
+        add(match_sift, max_side, ratio=0.9 if loose else 0.8)
+        if loose:
+            # deuxième échelle : aide quand les deux photos n'ont pas le même cadrage/zoom
+            add(match_sift, max(800, max_side // 2), ratio=0.9)
+    if not refs:
+        return np.empty((0, 2), np.float32), np.empty((0, 2), np.float32)
+    return np.vstack(refs).astype(np.float32), np.vstack(movs).astype(np.float32)
+
+
+def _fit(p_ref, p_mov, model, thresh, shape):
+    """Essaie chaque modèle et choisit le plus complet qui reste fiable."""
+    fits = {}
+    for mdl in (["homography", "similarity"] if model == "auto" else [model]):
+        H, mask = _estimate(p_ref, p_mov, mdl, thresh)
+        if H is not None and _plausible(H, shape):
+            fits[mdl] = (H, mask.ravel().astype(bool))
+    if model != "auto":
+        return (model, *fits[model]) if model in fits else None
+    n = {k: int(v[1].sum()) for k, v in fits.items()}
+    total = max(1, len(p_ref))
+
+    def reliable(k, mini):
+        # Sur des milliers de candidats, le hasard seul donne ~10 "inliers"
+        # (2-3 %) : on exige soit beaucoup de points, soit une bonne proportion.
+        c = n.get(k, 0)
+        return c >= max(mini, 30) or (c >= mini and c / total >= 0.10)
+
+    # Homographie (perspective) si assez de points pour la contraindre ;
+    # sinon similitude (zoom + rotation + décalage). Jamais de translation seule
+    # en auto : elle ne corrige pas une différence de distance et donnait une
+    # sortie quasi identique à l'entrée.
+    if reliable("homography", 15):
+        return ("homography", *fits["homography"])
+    if reliable("similarity", 10):
+        return ("similarity", *fits["similarity"])
+    return None
+
+
+MIN_INLIERS = 8
+
+
 def estimate_transform(ref: np.ndarray, mov: np.ndarray, model: str = "auto",
                        matcher: str = "auto", max_side: int = 2000,
                        ecc: bool = False, thresh: float | None = None) -> AlignResult:
     """Estime H telle que warpPerspective(mov, H) se superpose à ref."""
     ref_g, mov_g = to_gray(ref), to_gray(mov)
-    r_small, s_r = resize_max(ref_g, max_side)
-    m_small, s_m = resize_max(mov_g, max_side)
-
     warnings: list[str] = []
-    if matcher == "auto":
-        matcher = "lightglue" if lightglue_available() else "sift"
-    if matcher == "lightglue":
-        try:
-            # LightGlue est entraîné ~1024 px ; plus grand = lent sur CPU sans gain net.
-            lr, s_r = resize_max(ref_g, min(max_side, 1280))
-            lm, s_m = resize_max(mov_g, min(max_side, 1280))
-            p_ref, p_mov = match_lightglue(lr, lm)
-        except Exception as e:  # poids non téléchargeables, etc.
-            warnings.append(f"LightGlue indisponible ({e.__class__.__name__}), repli sur SIFT")
-            p_ref, p_mov = match_sift(r_small, m_small)
-    else:
-        p_ref, p_mov = match_sift(r_small, m_small)
-
-    # ramène les points en pleine résolution
-    p_ref = p_ref / s_r
-    p_mov = p_mov / s_m
     if thresh is None:
-        thresh = max(1.5, 2.0 / min(s_r, s_m))  # ~2 px dans l'image de travail
+        big = max(*ref_g.shape, *mov_g.shape)
+        thresh = max(1.5, 2.0 * big / max_side) if big > max_side else 1.5
 
-    candidates = ["homography", "similarity", "translation"] if model == "auto" else [model]
-    best = None
-    for mdl in candidates:
-        H, mask = _estimate(p_ref, p_mov, mdl, thresh)
-        if H is None or not _plausible(H, mov.shape):
-            continue
-        inl = mask.ravel().astype(bool)
-        best = (mdl, H, inl)
-        # en auto on garde l'homographie si elle est solide, sinon on simplifie
-        if model != "auto" or inl.sum() >= 30:
-            break
+    p_ref, p_mov = _collect_matches(ref_g, mov_g, matcher, max_side, warnings)
+    best = _fit(p_ref, p_mov, model, thresh, mov.shape) if len(p_ref) else None
+    if best is None or best[2].sum() < 40:
+        # peu de points : on élargit la recherche et on garde le meilleur
+        p2r, p2m = _collect_matches(ref_g, mov_g, matcher, max_side, warnings, loose=True)
+        p2r, p2m = np.vstack([p_ref, p2r]), np.vstack([p_mov, p2m])
+        best2 = _fit(p2r, p2m, model, thresh * 1.5, mov.shape) if len(p2r) else None
+        if best2 is not None and (best is None or best2[2].sum() > best[2].sum()):
+            best, p_ref, p_mov = best2, p2r, p2m
 
-    if best is None:
+    if best is None or best[2].sum() < MIN_INLIERS:
+        found = 0 if best is None else int(best[2].sum())
         raise RuntimeError(
-            f"Alignement impossible : {len(p_ref)} correspondances trouvées, aucune transformation fiable. "
-            "Les photos se ressemblent-elles assez ? Essaie --matcher lightglue ou --model similarity.")
+            f"Alignement impossible : seulement {found} points communs fiables "
+            f"(sur {len(p_ref)} candidats). Les deux photos ont trop changé ou sont trop différentes "
+            "pour un calage automatique. Solutions : installer LightGlue "
+            "(pip install \".[lightglue]\"), ou caler à la main avec --manual.")
 
     mdl, H, inl = best
     proj = cv2.perspectiveTransform(p_mov[inl].reshape(-1, 1, 2), H).reshape(-1, 2)
     rms = float(np.sqrt(np.mean(np.sum((proj - p_ref[inl]) ** 2, axis=1)))) if inl.any() else float("nan")
 
-    if inl.sum() < 25:
+    if len(p_ref) and inl.sum() / len(p_ref) < 0.05:
+        warnings.append(f"seulement {inl.sum() / len(p_ref):.0%} des correspondances sont cohérentes : "
+                        "calage peu sûr, vérifie avec --overlay (ou --manual)")
+    elif inl.sum() < 30:
         warnings.append(f"peu de points fiables ({inl.sum()}), vérifie le résultat")
 
     refined = False

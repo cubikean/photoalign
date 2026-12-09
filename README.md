@@ -12,6 +12,8 @@ cd photoalign
 pip install .                 # SIFT, léger (OpenCV + Pillow)
 pip install ".[lightglue]"    # + DISK/LightGlue (torch), plus robuste
 pip install ".[heic]"         # + photos iPhone .heic
+pip install ".[manual]"       # + calage à la main (--manual)
+pip install ".[all]"          # tout ce qui précède
 ```
 
 ## Utilisation
@@ -28,7 +30,22 @@ photoalign --pairs photos/ -o sortie/
 
 # recadrage au ratio d'origine + fondu 50/50 pour vérifier
 photoalign avant.jpg apres.jpg --aspect original --overlay
+
+# photos trop différentes pour le calage auto (rénovation lourde, autre saison) :
+# tu cliques 4+ détails communs, l'outil affine automatiquement autour
+photoalign avant.jpg apres.jpg --manual --overlay
 ```
+
+Pour chaque image, la console indique la correction appliquée (zoom, rotation, décalage, perspective) et le nombre de points fiables. Si le calage automatique n'est pas sûr, l'outil s'arrête avec un message clair au lieu de sortir une image non alignée.
+
+## Calage manuel
+
+`--manual` ouvre une fenêtre avec l'avant à gauche et l'après à droite.
+
+- Clique un détail à gauche (coin de fenêtre, angle de toit, gouttière…), puis le même détail à droite. Recommence pour au moins 4 paires, bien réparties dans l'image.
+- Clic droit pour annuler le dernier point, Entrée pour valider.
+
+L'outil cherche ensuite automatiquement les correspondances cohérentes avec ton calage pour l'affiner au sous-pixel. Les points sont enregistrés dans `sortie/<nom>_points.json`, réutilisables avec `--points` pour relancer sans recliquer.
 
 Sans installation : `python -m photoalign avant.jpg apres.jpg`.
 
@@ -38,6 +55,8 @@ Sans installation : `python -m photoalign avant.jpg apres.jpg`.
 | `--aspect` | `free` (surface max, défaut), `original`, `16:9`, `4:3`, `1:1`… |
 | `--model` | `auto` (défaut), `homography`, `affine`, `similarity`, `translation` |
 | `--matcher` | `auto` (LightGlue si installé, sinon SIFT), `sift`, `lightglue` |
+| `--manual` | calage à la main (4+ points cliqués), puis affinage automatique |
+| `--points F.json` | réutilise des points enregistrés par `--manual` |
 | `--ecc` | raffinement dense sous-pixel (scènes peu texturées et peu modifiées) |
 | `--margin N` | rogne N px de plus sur chaque bord |
 | `--no-crop` | garde le cadre de la référence (bords noirs possibles) |
@@ -48,7 +67,8 @@ Sans installation : `python -m photoalign avant.jpg apres.jpg`.
 1. **Points d'intérêt et appariement**
    - **SIFT** (RootSIFT, égalisation CLAHE, test de ratio de Lowe + vérification croisée).
    - Ou **DISK + LightGlue** (réseau de neurones, via kornia), nettement plus fiable quand la lumière, la saison ou une bonne partie de la scène ont changé.
-2. **Estimation robuste MAGSAC++** (`cv2.USAC_MAGSAC`) d'une homographie. En mode `auto`, le script se replie sur une similitude puis une translation si l'homographie est douteuse. Les transformations dégénérées (retournement, perspective aberrante) sont rejetées.
+   Les correspondances de plusieurs sources (LightGlue, SIFT à deux échelles) sont cumulées quand les points manquent.
+2. **Estimation robuste MAGSAC++** (`cv2.USAC_MAGSAC`, repli RANSAC sous OpenCV 4) d'une homographie, ou d'une similitude (zoom + rotation + décalage) s'il y a trop peu de points pour la perspective. Les transformations dégénérées et les calages dus au hasard (trop peu de points cohérents) sont rejetés.
 3. **ECC (optionnel)** : raffinement dense pyramidal. Il n'est gardé que s'il reste cohérent avec les points, parce qu'une photo « après » contient par nature des zones modifiées qui peuvent le tromper.
 4. **Déformation** de l'image en Lanczos, puis calcul du **plus grand rectangle** entièrement couvert par toutes les images (algorithme de l'histogramme, avec contrainte de ratio possible).
 
